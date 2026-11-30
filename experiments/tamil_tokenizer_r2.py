@@ -36,13 +36,19 @@ from transformers import PreTrainedTokenizerFast
 
 import tamil_tokenizer as r1
 from uraikal.classics import kural_text
-from uraikal.text import clean, tamil_share
+from uraikal.text import AYTHAM, PULLI, VOWELS as TA_VOWELS, VOWEL_SIGNS as TA_VOWEL_SIGNS, clean, tamil_share
 from uraikal.tokenizer_eval import load, measure
 
 ROOT, DATA, OUT = r1.ROOT, r1.DATA, r1.OUT
 SHARES = {"english": 0.15, "code": 0.05, "romanized": 0.05}  # Tamil is the rest
 WIKI = ["20231101.ta/train-00000-of-00002.parquet", "20231101.ta/train-00001-of-00002.parquet"]
 CLUSTER = regex.compile(r"\X")
+TAMIL_GRANTHA_CONSONANTS = "கஙசஞடணதநபமயரலவழளறனஜஷஸஹ"  # 18 Tamil + 4 Grantha = 22
+CORE_TAMIL_LETTERS = (
+    list(TA_VOWELS)
+    + [AYTHAM]
+    + [c + m for c in TAMIL_GRANTHA_CONSONANTS for m in ("", *TA_VOWEL_SIGNS, PULLI)]
+)  # all 299 core Tamil (247) + Grantha (52) grapheme letters
 rng = random.Random(0)
 
 
@@ -177,9 +183,19 @@ def superword(t1, texts, n_new, pattern, super_pattern):
     return bpe_from(vocab, merges, super_pattern)
 
 
-def grapheme_bpe(texts, size, pattern, cut=None):
+def _is_mixed_tamil_junk(cluster: str) -> bool:
+    """True for crawl-junk grapheme clusters mixing a non-Tamil base with a Tamil combining mark (e.g. aௗ, Vா)."""
+    if len(cluster) <= 1:
+        return False
+    has_tamil = any("\u0b80" <= c <= "\u0bff" for c in cluster)
+    return has_tamil and not ("\u0b80" <= cluster[0] <= "\u0bff")
+
+
+def grapheme_bpe(texts, size, pattern, cut=None, pin_letters=CORE_TAMIL_LETTERS, max_letters=4000):
     """BPE whose units are whole letters: first merges build each letter from its code points, then
     learned merges join only whole letters, so no token boundary falls inside a letter.
+    Pins `pin_letters` (default: all 299 core Tamil+Grantha letters) BEFORE frequency-selecting the
+    remaining slots up to `max_letters`, and skips mixed-script crawl junk like `aௗ` / `Vா`.
     cut(letters) -> lists of letters: training sees each part as its own word, so no merge joins two parts."""
     pre, norm = pre_tokenizers.Split(Regex(pattern), behavior="isolated"), normalizers.NFC()
     pieces = Counter(p for text in texts for p, _ in pre.pre_tokenize_str(norm.normalize_str(text)))
@@ -187,7 +203,10 @@ def grapheme_bpe(texts, size, pattern, cut=None):
     for p, n in pieces.items():
         for g in CLUSTER.findall(p):
             letters[g] += n
-    kept = [g for g, _ in letters.most_common(4000)]
+    pinned = list(dict.fromkeys(pin_letters or ()))
+    pinned_set = set(pinned)
+    rest = [g for g, _ in letters.most_common() if g not in pinned_set and not _is_mixed_tamil_junk(g)]
+    kept = pinned + rest[:max(0, max_letters - len(pinned))]
     sym = {g: pua(i) for i, g in enumerate(kept)}
     letter_of = {c: g for g, c in sym.items()}
     vocab = {f"<0x{b:02X}>": b for b in range(256)}
@@ -199,6 +218,8 @@ def grapheme_bpe(texts, size, pattern, cut=None):
             if g[:i] not in vocab:
                 build.append((g[:i - 1], g[i - 1]))
                 vocab[g[:i]] = len(vocab)
+    if size < len(vocab):
+        raise ValueError(f"target vocab size {size} is smaller than base grapheme vocab {len(vocab)}")
     words = Counter()
     for p, n in pieces.items():
         gs = CLUSTER.findall(p)

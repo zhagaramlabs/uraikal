@@ -50,8 +50,9 @@ It needs no remote code. We checked that it loads and gives the same ids with tr
     training.
 
   There are 61,876 merges in all.
-- **`<|endoftext|>` at id 64,000**, set as both `bos_token` and `eos_token`. Our test models put it at the start
-  of every document. The tokenizer doesn't add it by itself, so prepend it when you train.
+- **`<|endoftext|>` at id 64,000**, set as `bos_token`, `eos_token`, and `pad_token` (so `tok(..., padding=True)`
+  works out of the box). Our test models put it at the start of every document. The tokenizer doesn't add it by
+  itself, so prepend it when you train.
 - **Normalization:** NFC.
 - **Pre-tokenizer:** Qwen3.5's pattern. It keeps vowel signs with their letter, and splits digits one at a time.
 - **Byte fallback:** a character outside the vocabulary becomes UTF-8 byte tokens. So there's no unknown token,
@@ -186,19 +187,25 @@ number is the mean over 2 seeds, ± half the spread:
 |---|---|---|
 | Sangraha verified Tamil, `data-0` to `data-4` (AI4Bharat) | 75%: 5.86 GB of Tamil, with the next two | CC BY 4.0 |
 | Tamil Wikipedia, 2023-11-01 dump (`wikimedia/wikipedia`) | | CC BY-SA 3.0 and GFDL |
-| Project Madurai e-texts, minus the D4.literature lines and 6 books that quote the Thirukkural | | Free to distribute with the header page kept intact; commercial use not stated |
+| Project Madurai e-texts, minus the D4.literature lines and 6 books that quote the Thirukkural | | Custom Project Madurai header notice (no OSI/CC licence; commercial-use rights not granted; underlying works are predominantly public-domain classical Tamil texts, though some modern works remain under copyright in various jurisdictions) |
 | English: FineWeb `sample-10BT`, after its first 2,000 documents | 15% | ODC-By 1.0 |
 | Python source from a local Python install (standard library and installed packages) | 5% | PSF and each package's own licence |
 | Romanized Tamil: Sangraha `data-5`, romanized word by word with Aksharantar's 3.16M pairs (CC BY 4.0), with a rule-based fallback | 5% | CC BY 4.0 |
 
 The stem cuts come from TamilMorph (Muthukumar, Herygers & Beinborn, DravidianLangTech 2026; MIT licence): 418k
-word forms split into stem and suffix. A tenth of its words is held out to score Morph-F1. Blocking merges at
-morpheme boundaries follows MorphBPE (Findings of ACL 2026).
+word forms split into stem and suffix. A tenth of its words is held out to score Morph-F1 (v2 splits by stem
+hash rather than wordform hash so inflections of the same stem do not leak across train and eval). Blocking merges
+at morpheme boundaries follows MorphBPE (Findings of ACL 2026).
 
 Aksharantar's pairs that come from Dakshina were left out, because Dakshina is one of our test sets.
 
-These files hold a vocabulary and a merge list, not passages of the training text. We credit Sangraha, Wikipedia,
-Project Madurai, FineWeb, Aksharantar and TamilMorph here.
+**Licence and Project Madurai disclosure:** These released files hold only a BPE vocabulary and a merge table, not
+passages of the training text, and are released under Apache 2.0. Project Madurai's e-text archive carries a custom
+redistribution notice ("free to distribute with the header page kept intact") rather than an OSI-approved or
+Creative Commons licence, does not state commercial-use rights, and includes some modern works alongside public-domain
+classical texts. Downstream users who require strictly OSI/permissive training-corpus provenance when rebuilding from
+scratch should review Project Madurai's terms or omit it. We credit Sangraha, Wikipedia, Project Madurai, FineWeb,
+Aksharantar and TamilMorph here.
 
 ## Conflict of interest
 
@@ -237,8 +244,11 @@ bytes less than round 2's 7.8 GB, with the same Tamil text byte for byte.
 - **English and code** cost a little more than with large multilingual tokenizers: 1.42 tokens per English
   word, against 1.34 for Gemma 3's 262k vocabulary.
 - **The romanized Tamil it saw is synthetic,** transliterated word by word, not real Tanglish chat.
-- **Only the 4,000 most common letters** in the training text are kept whole. Of the 299 Tamil letters (the 247
-  letters plus the Grantha consonants ஜ ஷ ஸ ஹ in all 13 forms), 4 missed the cut: ஙெ, ஙௌ, ஞௌ and ழௌ. Each is split into its consonant and its vowel sign.
+- **Only the 4,000 most common letters** in the training text were kept whole in v1. Of the 299 core Tamil+Grantha
+  letters (the 247 Tamil letters plus the 4 Grantha consonants ஜ ஷ ஸ ஹ in all 13 forms), 4 missed the v1 cut:
+  ஙெ, ஙௌ, ஞௌ and ழௌ (crowded out by Latin+Tamil crawl clusters like `aௗ`, `Vா`, `nஅ`). Each is split into its
+  consonant and its vowel sign in v1; rebuilding with the current `experiments/tamil_tokenizer_r2.py` +
+  `release/make_ezhuthu.py --strict-v2` pins all 299 core letters first and filters out mixed-script crawl clusters.
   Rarer letters from other scripts fall back to code points or bytes.
 - **The model evidence stops at 374M parameters,** with 3 seeds at 85M and 2 at 350M. Larger models may behave
   differently, and no model here is big enough for the tasks to tell tokenizers apart.

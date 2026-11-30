@@ -43,8 +43,10 @@ reference code.
 import argparse
 import csv
 import gzip
+import hashlib
 import json
 import math
+import os
 import random
 import time
 from pathlib import Path
@@ -124,6 +126,27 @@ def prep(args):
           {k: len(v) for k, v in held.items()})
 
 
+def filter_fresh(candidates, train_texts, n=2000, gram=8):
+    """Drop every candidate sharing a `gram`-word shingle with any training text."""
+    from uraikal.text import clean
+
+    shingles: dict[tuple[str, ...], list[int]] = {}
+    for c, p in enumerate(candidates):
+        words = clean(p).split()
+        for g in {tuple(words[i:i + gram]) for i in range(len(words) - gram + 1)}:
+            shingles.setdefault(g, []).append(c)
+    starts = {g[0] for g in shingles}
+    seen: set[int] = set()
+    for text in train_texts:
+        words = clean(text).split()
+        for i, w in enumerate(words):
+            if w in starts:
+                hits = shingles.get(tuple(words[i:i + gram]))
+                if hits is not None:
+                    seen.update(hits)
+    return [p for c, p in enumerate(candidates) if c not in seen][:n], seen
+
+
 def fresh(args, n=2000, gram=8):
     """Add fresh.web to eval.json: FineWeb-2 Tamil test passages (lines of 20+ words, 90%+ Tamil, up to 3 per
     document, as prep.py d4 samples D4.web), dropping any that share `gram` words in a row with the training text."""
@@ -143,19 +166,8 @@ def fresh(args, n=2000, gram=8):
         candidates += [p for p in (clean(line).strip() for line in lines) if tamil_share(p) >= 0.9][:3]
         if len(candidates) >= 2 * n:
             break
-    grams = lambda words: {tuple(words[i:i + gram]) for i in range(len(words) - gram + 1)}
-    shingles = {g: c for c, p in enumerate(candidates) for g in grams(p.split())}
-    starts = {g[0] for g in shingles}
-    seen = set()
     with gzip.open(BPB / "train.jsonl.gz", "rt", encoding="utf-8") as f:
-        for line in f:
-            words = clean(json.loads(line)["text"]).split()
-            for i, w in enumerate(words):
-                if w in starts:
-                    c = shingles.get(tuple(words[i:i + gram]))
-                    if c is not None:
-                        seen.add(c)
-    kept = [p for c, p in enumerate(candidates) if c not in seen][:n]
+        kept, seen = filter_fresh(candidates, (json.loads(line)["text"] for line in f), n=n, gram=gram)
     held = json.load(open(BPB / "eval.json", encoding="utf-8"))
     held["fresh.web"] = kept
     json.dump(held, open(BPB / "eval.json", "w"), ensure_ascii=False)
@@ -209,8 +221,9 @@ def tokens(backend, bos, name):
     path = BPB / f"tokens/{name}.u32"
     if not path.exists():
         path.parent.mkdir(exist_ok=True)
+        tmp = Path(f"{path}.{os.getpid()}.tmp")
         # a run killed mid-write must not leave a short cache that later runs trust (it did, 2026-11-06)
-        with gzip.open(BPB / "train.jsonl.gz", "rt", encoding="utf-8") as f, open(path.with_suffix(".tmp"), "wb") as out:
+        with gzip.open(BPB / "train.jsonl.gz", "rt", encoding="utf-8") as f, open(tmp, "wb") as out:
             batch = []
             for line in f:
                 batch.append(json.loads(line)["text"])
@@ -219,8 +232,43 @@ def tokens(backend, bos, name):
                     batch = []
             if batch:
                 np.concatenate([np.asarray([bos, *ids], dtype=np.uint32) for ids in encode(backend, batch)]).tofile(out)
-        path.with_suffix(".tmp").replace(path)
+        os.replace(tmp, path)
     return np.memmap(path, dtype=np.uint32, mode="r")
+
+
+def _stream_hash(stream):
+    h = hashlib.sha256()
+    for i in range(0, len(stream), 1_000_000):
+        h.update(stream[i:i + 1_000_000].tobytes())
+    return h.hexdigest()
+
+
+def param_groups(model, weight_decay=0.1):
+    """Split trainable parameters into weight-decayed 2D+ matrices vs no-decay norms, biases, embeddings, and SSM params."""
+    embed_ids = set()
+    for getter in ("get_input_embeddings", "get_output_embeddings"):
+        mod = getattr(model, getter, lambda: None)()
+        if mod is not None and getattr(mod, "weight", None) is not None:
+            embed_ids.add(id(mod.weight))
+    no_decay_tokens = ("norm", "embed", "lm_head", "a_log", "dt_bias", "conv1d")
+    decay, no_decay = [], []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        low = name.lower()
+        if (param.ndim < 2 or id(param) in embed_ids or low == "bias" or low.endswith(".bias")
+                or any(tok in low for tok in no_decay_tokens)):
+            no_decay.append(param)
+        else:
+            decay.append(param)
+    return [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+
+
+def lr_factor(step, steps, warm):
+    """Linear warmup reaching 1.0 at step == warm - 1, followed by cosine decay to 0.1."""
+    if step < warm:
+        return (step + 1) / warm
+    return 0.1 + 0.45 * (1 + math.cos(math.pi * (step - warm) / max(1, steps - warm)))
 
 
 def model_for(vocab, size):
@@ -234,8 +282,9 @@ def model_for(vocab, size):
 
 
 def base_model(name, backend, n, init):
-    """A pretrained model, its vocabulary grown to n when the tokenizer extends the model's own. A new token starts as
-    the mean embedding of the base tokens it's made of ("pieces"), or of all base tokens ("mean")."""
+    """A pretrained model, its vocabulary padded to a multiple of 128 (for Hopper Tensor Core alignment) and grown
+    when the tokenizer extends the model's own. A new token starts as the mean embedding of the base tokens it's made
+    of ("pieces"), or of all base tokens ("mean"). Padding rows past n are zeroed and masked via logit slicing."""
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -243,10 +292,13 @@ def base_model(name, backend, n, init):
     model.config.use_cache = False
     old = AutoTokenizer.from_pretrained(name).backend_tokenizer
     k = old.get_vocab_size(with_added_tokens=True)
+    padded = -(-n // 128) * 128
     if n > k:
         assert all(backend.id_to_token(i) == old.id_to_token(i) for i in range(k)), "the tokenizer must keep the base ids"
-        model.resize_token_embeddings(n, mean_resizing=False)  # exactly n: no untrained padding rows to take probability
-        emb = model.get_input_embeddings().weight
+    if n > k or model.get_input_embeddings().weight.shape[0] != padded:
+        model.resize_token_embeddings(n, pad_to_multiple_of=128, mean_resizing=False)
+    emb = model.get_input_embeddings().weight
+    if n > k:
         assert model.get_output_embeddings().weight.data_ptr() == emb.data_ptr(), "expected tied embeddings"
         with torch.no_grad():
             mean = emb[:k].mean(0)
@@ -255,10 +307,12 @@ def base_model(name, backend, n, init):
                 pieces = old.model.tokenize(token) if init == "pieces" else []
                 assert not pieces or "".join(p.value for p in pieces) == token
                 emb[i] = emb[[p.id for p in pieces]].mean(0) if pieces else mean
+            if emb.shape[0] > n:
+                emb[n:].zero_()
     return model
 
 
-def bits_per_byte(model, backend, bos, texts, ctx, device):
+def bits_per_byte(model, backend, bos, texts, ctx, device, active_vocab=None):
     """Total loss in bits over the UTF-8 bytes of the texts. Each text starts from our BOS; long ones are
     cut into windows of ctx tokens, and every token after the BOS is predicted exactly once."""
     import torch
@@ -270,17 +324,21 @@ def bits_per_byte(model, backend, bos, texts, ctx, device):
             ids = [bos, *ids]
             for i in range(0, len(ids) - 1, ctx):
                 w = torch.tensor(ids[i:i + ctx + 1], device=device)[None]
-                logits = model(w[:, :-1]).logits.float()
-                nats += torch.nn.functional.cross_entropy(logits[0], w[0, 1:], reduction="sum").item()
+                logits = model(w[:, :-1]).logits
+                if active_vocab is not None:
+                    logits = logits[..., :active_vocab]
+                nats += torch.nn.functional.cross_entropy(logits[0].float(), w[0, 1:], reduction="sum").item()
     model.train()
     return nats / math.log(2) / sum(len(t.encode()) for t in texts)
 
 
-def accuracy(model, backend, bos, items, ctx, device):
+def accuracy(model, backend, bos, items, ctx, device, active_vocab=None):
     """Share of items whose right choice gets the highest log-probability per UTF-8 byte after the context: per
     byte, so a tokenizer that spends more tokens on a choice isn't marked down for it."""
     import torch
 
+    if not items:
+        return 0.0
     right = 0
     model.eval()
     with torch.inference_mode(), torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
@@ -288,21 +346,34 @@ def accuracy(model, backend, bos, items, ctx, device):
             c = [bos, *encode(backend, [it["context"]])[0]]
             score = []
             for choice, a in zip(it["choices"], encode(backend, it["choices"])):
-                w = torch.tensor((c + a)[-(ctx + 1):], device=device)[None]
-                logp = torch.log_softmax(model(w[:, :-1]).logits[0, -len(a):].float(), -1)
-                score.append(logp.gather(1, w[0, -len(a):, None]).sum().item() / len(choice.encode()))
+                choice_bytes = len(choice.encode())
+                if not a or choice_bytes == 0:
+                    score.append(float("-inf"))
+                    continue
+                seq = c + a
+                total_logp = 0.0
+                for pos in range(len(c), len(seq), ctx):
+                    end = min(pos + ctx, len(seq))
+                    n_score = end - pos
+                    w = torch.tensor(seq[max(0, end - (ctx + 1)): end], device=device)[None]
+                    logits = model(w[:, :-1]).logits[0, -n_score:]
+                    if active_vocab is not None:
+                        logits = logits[:, :active_vocab]
+                    logp = torch.log_softmax(logits.float(), -1)
+                    total_logp += logp.gather(1, w[0, -n_score:, None]).sum().item()
+                score.append(total_logp / choice_bytes)
             right += max(range(len(score)), key=score.__getitem__) == it["label"]
     model.train()
     return right / len(items)
 
 
-def evaluate(model, backend, bos, ctx, device):
+def evaluate(model, backend, bos, ctx, device, active_vocab=None):
     """Bits and tokens per byte on each held-out slice, and task accuracy when data/<data>/tasks.json exists."""
     held = json.load(open(BPB / "eval.json", encoding="utf-8"))
-    out = {"bits_per_byte": {k: bits_per_byte(model, backend, bos, v, ctx, device) for k, v in held.items()},
+    out = {"bits_per_byte": {k: bits_per_byte(model, backend, bos, v, ctx, device, active_vocab=active_vocab) for k, v in held.items()},
            "tokens_per_byte": {k: sum(map(len, encode(backend, v))) / sum(len(t.encode()) for t in v) for k, v in held.items()}}
     if (BPB / "tasks.json").exists():
-        out["tasks"] = {k: {"accuracy": accuracy(model, backend, bos, v, ctx, device), "items": len(v)}
+        out["tasks"] = {k: {"accuracy": accuracy(model, backend, bos, v, ctx, device, active_vocab=active_vocab), "items": len(v)}
                         for k, v in json.load(open(BPB / "tasks.json", encoding="utf-8")).items()}
     return out
 
@@ -319,11 +390,12 @@ def score(args):
               "base_model": args.base, "init": args.init,
               "parameters": {"non_embedding": sum(p.numel() for p in model.parameters()) - embed, "embedding": embed},
               "training": {"tokens": 0, "steps": 0, "device": str(device)},
-              **evaluate(model, backend, backend.token_to_id("<|endoftext|>"), 4096, device)}
+              **evaluate(model, backend, backend.token_to_id("<|endoftext|>"), 4096, device, active_vocab=n)}
     RESULTS.mkdir(parents=True, exist_ok=True)
-    with open(RESULTS / f"{args.name}.json.tmp", "w") as f:
+    tmp = RESULTS / f"{args.name}.json.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
         json.dump(result, f, indent=1)
-    (RESULTS / f"{args.name}.json.tmp").replace(RESULTS / f"{args.name}.json")
+    os.replace(tmp, RESULTS / f"{args.name}.json")
     print(args.name, {k: round(v, 4) for k, v in result["bits_per_byte"].items()}, result.get("tasks"), flush=True)
 
 
@@ -340,10 +412,12 @@ def train(args):
         bos = backend.token_to_id("<|endoftext|>")
         stream = tokens(backend, bos, f"{stem}-eot")
         model, ctx, test_ctx = base_model(args.base, backend, n, args.init), args.ctx, 4096
+        active_vocab = n
     else:
         bos = n  # one id past the tokenizer's own, so no tokenizer's special tokens matter
         stream = tokens(backend, bos, base)
-        model, ctx = model_for(-(-(n + 1) // 64) * 64, args.size)
+        active_vocab = n + 1
+        model, ctx = model_for(-(-active_vocab // 128) * 128, args.size)
         test_ctx = ctx
     model.to(device)
     emb = model.get_input_embeddings().weight
@@ -355,14 +429,16 @@ def train(args):
     steps = args.steps or max(1, min(seqs // args.batch, args.max_steps or seqs))
     rng = np.random.default_rng(args.seed)  # --steps past one pass: each further pass is a fresh shuffle; one pass is as before
     order = np.concatenate([rng.permutation(seqs) for _ in range(-(-steps * args.batch // seqs))])[: steps * args.batch]
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.1,
+    opt = torch.optim.AdamW(param_groups(model, weight_decay=0.1), lr=args.lr, betas=(0.9, 0.95),
                             fused=device.type == "cuda")
     warm = max(1, steps // 100)
     warm = max(warm, 25) if args.base else warm  # full-size first steps wrecked Qwen in a smoke test (loss 2.6 to 14.7)
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min((s + 1) / warm, 0.1 + 0.45 * (1 + math.cos(math.pi * s / steps))))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_factor(s, steps, warm))
     RESULTS.mkdir(parents=True, exist_ok=True)
     ckpt = RESULTS / f"{name}.ckpt"
-    setup = {"vocab": n, "size": args.size, "steps": steps, "batch": args.batch, "lr": args.lr}
+    tok_id = str(Path(args.tokenizer).resolve()) if args.tokenizer.endswith(".json") else args.tokenizer
+    setup = {"tokenizer": tok_id, "vocab": n, "stream_tokens": len(stream), "stream_sha256": _stream_hash(stream),
+             "size": args.size, "steps": steps, "batch": args.batch, "lr": args.lr}
     setup |= {"base": args.base, "init": args.init, "ctx": ctx} if args.base else {}
     setup |= {"new_lr": args.new_lr} if added else {}
     first, log, spent = 0, [], 0.0
@@ -380,31 +456,34 @@ def train(args):
           f"{(total - embed) / 1e6:.0f}M non-embedding + {embed / 1e6:.0f}M embedding parameters on {device}"
           + (f", resuming at step {first}" if first else ""), flush=True)
     for step in range(first, steps):
+        step_loss = 0.0
         for j in range(0, args.batch, micro):
             idx = order[step * args.batch + j: step * args.batch + j + micro]
             x = torch.from_numpy(np.stack([stream[k * ctx: k * ctx + ctx + 1].astype(np.int64) for k in idx])).to(device)
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                logits = step_model(x[:, :-1]).logits  # not labels=: the model would shift them a second time
+                logits = step_model(x[:, :-1]).logits[..., :active_vocab]  # slice off 128-pad rows: exact zero mass & grad
                 loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1).float(), x[:, 1:].flatten())
-            (loss * len(idx) / args.batch).backward()
+            weight = len(idx) / args.batch
+            step_loss += loss.item() * weight
+            (loss * weight).backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        before = emb[added:].detach().clone() if added else None
+        before = emb[added:active_vocab].detach().clone() if added else None
         opt.step()
-        if added:  # Adam's step ignores gradient scale, so the added rows' larger step is applied to the update itself
+        if added:  # emb is in no_decay (wd=0), so unseen tail rows have delta == 0 and never decay under --new-lr
             with torch.no_grad():
-                emb[added:] = before + args.new_lr * (emb[added:] - before)
+                emb[added:active_vocab] = before + args.new_lr * (emb[added:active_vocab] - before)
         sched.step()
         opt.zero_grad(set_to_none=True)
         if step % args.log_every == 0 or step == steps - 1:
-            log.append({"step": step, "loss": round(loss.item(), 4), "seconds": round(spent + time.time() - start)})
+            log.append({"step": step, "loss": round(step_loss, 4), "seconds": round(spent + time.time() - start)})
             print(log[-1], flush=True)
         done = step + 1
         if done < steps and (time.time() - saved > args.save_minutes * 60 or done == args.stop_at):
             # no dropout, so training draws no random numbers: this and the seeded batch order are the whole state
+            ckpt_tmp = Path(f"{ckpt}.{os.getpid()}.tmp")
             torch.save({"setup": setup, "step": done, "model": model.state_dict(), "opt": opt.state_dict(),
-                        "sched": sched.state_dict(), "log": log, "seconds": spent + time.time() - start},
-                       ckpt.with_suffix(".tmp"))
-            ckpt.with_suffix(".tmp").replace(ckpt)  # a pod that dies mid-save still leaves the last good checkpoint
+                        "sched": sched.state_dict(), "log": log, "seconds": spent + time.time() - start}, ckpt_tmp)
+            os.replace(ckpt_tmp, ckpt)  # a pod that dies mid-save still leaves the last good checkpoint
             saved = time.time()
             if done == args.stop_at:
                 return
@@ -414,14 +493,18 @@ def train(args):
                            "batch": args.batch, "context": ctx, "lr": args.lr,
                            "flops": 6 * total * steps * args.batch * ctx, "seconds": round(spent + time.time() - start),
                            "device": str(device)},
-              **evaluate(model, backend, bos, test_ctx, device), "log": log}
+              **evaluate(model, backend, bos, test_ctx, device, active_vocab=active_vocab), "log": log}
     result |= {"base_model": args.base, "init": args.init, "new_lr": args.new_lr} if args.base else {}
     (BPB / "models").mkdir(exist_ok=True)  # before the result: a result on disk means its weights are too
-    torch.save({k: v.to(torch.bfloat16) for k, v in model.state_dict().items()}, BPB / "models" / f"{name}.pt")
-    with open(RESULTS / f"{name}.json.tmp", "w") as f:
+    model_path = BPB / "models" / f"{name}.pt"
+    model_tmp = BPB / "models" / f"{name}.pt.{os.getpid()}.tmp"
+    torch.save({k: v.to(torch.bfloat16) if v.is_floating_point() else v for k, v in model.state_dict().items()}, model_tmp)
+    os.replace(model_tmp, model_path)
+    res_tmp = RESULTS / f"{name}.json.{os.getpid()}.tmp"
+    with open(res_tmp, "w") as f:
         json.dump(result, f, indent=1)
     # the result file is the run's "done" mark (worker.sh skips the run, then reports done): never leave half of one
-    (RESULTS / f"{name}.json.tmp").replace(RESULTS / f"{name}.json")
+    os.replace(res_tmp, RESULTS / f"{name}.json")
     ckpt.unlink(missing_ok=True)
     print(name, {k: round(v, 4) for k, v in result["bits_per_byte"].items()}, flush=True)
 

@@ -2,8 +2,9 @@
 from uraikal.score import edit_distance, error_rates, score
 from uraikal.text import normalize
 
-# Vowel sign ொ typed as ெ + ா composes to one code point under NFC.
+# Vowel sign ொ typed as ெ + ா (even split by ZWJ in v0.2) composes to one code point under NFC.
 assert normalize("கொ") == "கொ" == normalize("கொ")
+assert normalize("கெ\u200dா") == "கொ"
 # Zero-width joiner dropped; pulli and vowel signs kept.
 assert normalize("க்‍ஷ") == "க்ஷ"
 assert normalize("தமிழ்") == "தமிழ்"

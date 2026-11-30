@@ -41,23 +41,30 @@ RESULTS = "tamil_tokenizer_morph.json" if SIZE == 64_000 else f"tamil_tokenizer_
 LETTER = regex.compile(r"\p{L}")
 
 
-def tamilmorph():
-    """({word: letters in its stem} to train on, {word: code points in its stem, 0 if uncut} held out)."""
-    path = hf_hub_download("Surendhar32/TamilMorph", "TamilMorph.csv", repo_type="dataset",
-                           revision="e493f19d5353fed278ff4070ead9804ca0ecc6ac")
+def split_tamilmorph_rows(rows):
+    """Split TamilMorph rows into train and held-out dicts by stem hash (preventing same-stem leakage)."""
     train, held = {}, {}
-    for r in csv.DictReader(open(path, encoding="utf-8")):
+    for r in rows:
         w, stem = unicodedata.normalize("NFC", r["wordform"]), unicodedata.normalize("NFC", r["stem"])
         if not w.startswith(stem):
             continue
         ends = list(itertools.accumulate(map(len, r2.CLUSTER.findall(w))))
         b = sum(e <= len(stem) for e in ends)  # letters wholly in the stem: a cut inside a letter moves to its start
         b = b if 2 <= b < len(ends) else 0
-        if int(hashlib.md5(w.encode()).hexdigest(), 16) % 10 == 0:
+        split_key = stem or w  # hash by stem so inflections of the same stem never cross train/held
+        if int(hashlib.md5(split_key.encode()).hexdigest(), 16) % 10 == 0:
             held[w] = ends[b - 1] if b else 0
         elif b:
             train[w] = b
     return train, held
+
+
+def tamilmorph():
+    """({word: letters in its stem} to train on, {word: code points in its stem, 0 if uncut} held out)."""
+    path = hf_hub_download("Surendhar32/TamilMorph", "TamilMorph.csv", repo_type="dataset",
+                           revision="e493f19d5353fed278ff4070ead9804ca0ecc6ac")
+    with open(path, encoding="utf-8") as f:
+        return split_tamilmorph_rows(csv.DictReader(f))
 
 
 def cutter(table):
@@ -81,13 +88,15 @@ def morph_f1(tok, held):
 
 
 def check():
-    """With a cut, no merge joins stem and suffix; with none, the build is round 2's grapheme BPE."""
-    pattern, text = r1.pattern(), ["காவலனால் வந்தது " * 50]
-    plain = r2.grapheme_bpe(text, 400, pattern)
+    """With a cut, no merge joins stem and suffix; all 299 core Tamil+Grantha letters are pinned."""
+    pattern, text = r1.pattern(), ["காவலனால் வந்தது aௗ Vா " * 50]
+    plain = r2.grapheme_bpe(text, 1000, pattern)
     assert " காவலனால்" in plain.get_vocab()
-    v = r2.grapheme_bpe(text, 400, pattern, cutter({"காவலனால்": 3})).get_vocab()
+    v = r2.grapheme_bpe(text, 1000, pattern, cutter({"காவலனால்": 3})).get_vocab()
     assert " காவலனால்" not in v and " காவல" in v and "னால்" in v, sorted(v, key=len)[-5:]
-    assert r2.grapheme_bpe(text, 400, pattern, cutter({})).to_str() == plain.to_str()
+    assert all(g in v for g in r2.CORE_TAMIL_LETTERS), [g for g in r2.CORE_TAMIL_LETTERS if g not in v]
+    assert "aௗ" not in v and "Vா" not in v
+    assert r2.grapheme_bpe(text, 1000, pattern, cutter({})).to_str() == plain.to_str()
 
 
 def main():

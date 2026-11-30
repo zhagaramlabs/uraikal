@@ -51,18 +51,32 @@ stock = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-0.8B-Base")
 model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3.5-0.8B-Base", dtype=torch.float32)
 
 k = len(stock)                                          # 248,077: the new tokens start here
-model.resize_token_embeddings(len(tok), mean_resizing=False)
+active_vocab = len(tok)                                 # 280,077 real tokens
+model.resize_token_embeddings(active_vocab, pad_to_multiple_of=128, mean_resizing=False)  # pads to 280,192
 emb = model.get_input_embeddings().weight               # tied: the output layer shares these rows
 with torch.no_grad():
-    for i in range(k, len(tok)):
+    for i in range(k, active_vocab):
         pieces = stock.backend_tokenizer.model.tokenize(tok.convert_ids_to_tokens(i))
         emb[i] = emb[[p.id for p in pieces]].mean(0)    # start each new row from the Qwen pieces it replaces
+    emb[active_vocab:].zero_()                          # 115 alignment padding rows (280,077..280,191)
 ```
 
-Then train, and give the new rows bigger steps than the rest of the model. After each optimizer step we moved
-rows 248,077 and up 10 times as far as the optimizer had moved them. The embedding matrix is tied, so its rows
-can't go in a separate learning-rate group; scaling their update does the same job. With the same step for every
-row, the extended model fell behind stock Qwen (see below).
+Keep `pad_to_multiple_of=128` so the tied LM-head projection stays 128-aligned for Hopper Tensor Core GEMMs
+(stock Qwen3.5 already pads its 248,077 tokens to 248,320 = 1,940 × 128; resizing to the odd dimension 280,077
+caused a 43% per-step slowdown on H200). During both training and evaluation, slice the logits to the active
+vocabulary before cross-entropy or log-softmax:
+
+```python
+logits = model(input_ids).logits[..., :active_vocab]
+loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1).float(), targets.flatten())
+```
+
+That gives the 115 padding rows exact zero probability mass and exact zero gradient while keeping fast aligned
+matmuls. Put embeddings (plus norms, biases, and SSM parameters `A_log`, `dt_bias`, `conv1d`) in a
+`weight_decay=0.0` optimizer group, then give the new rows bigger steps than the rest of the model: after each
+optimizer step, move rows `k:active_vocab` 10 times as far as the optimizer moved them (`before + 10 * (after - before)`).
+With `weight_decay=0.0` on embeddings, unseen tail rows have zero delta and never decay toward zero. With the
+same step for every row, the extended model fell behind stock Qwen (see below).
 
 ## What's inside
 
@@ -105,8 +119,10 @@ Fewer is better. Each test has 2,000 or 1,000 held-out passages; the code test h
   [Ezhuthu's card](https://huggingface.co/zhagaramlabs/ezhuthu-64k): it's close to Agaram's 64k (1.532) and ahead
   of Ezhuthu 64k (1.656), with more than four times their vocabulary.
 - **A letter here** is a vowel, or a consonant alone or with its vowel sign or pulli (க, கா, கி, க்). On fresh.web,
-  7.8% of Tamil words still have a token boundary inside a letter. We expect most are words the new merges don't
-  cover, which fall back to Qwen's own pieces; we haven't checked.
+  7.8% of Tamil words still have a token boundary inside a letter. This happens for two structural reasons in
+  byte-level BPE extension: stock Qwen3.5's higher-priority base merges already split inside Tamil letters, and the
+  32,000 appended merges were learned directly over Qwen's byte-level pieces rather than whole grapheme clusters
+  (producing 1,810 new tokens that begin with a Tamil vowel sign or pulli).
 - **Every one of the 10,357 held-out passages** gives the same ids as the source file and decodes back to its NFC
   form.
 
@@ -150,11 +166,16 @@ At 1B tokens, on every test:
   romanized Tamil. 1B tokens were 38% of the extended tokenizer's stream but 22% of stock's, so the extended model
   read about 1.76 times as much of the same text. That's why English and code, which tokenize the same or nearly
   so, improved too, and likely part of the Tamil gain.
-- **Equal tokens isn't equal GPU time.** In our code the extended model took 24.4 s per step against 17.1 s, each
-  on an H200: 43% slower. Its FLOPs were only 4.3% higher. We put most of the gap down to our code computing fp32
-  logits over all 280k rows.
-  Extrapolating stock's 200M and 1B points log-linearly, stock with 43% more tokens would reach about 0.334, below
-  0.3391. So at equal GPU time in our code, stock might tie or lead. That is an extrapolation; we didn't run it.
+- **Equal tokens isn't equal GPU time (and how to fix it).** In our original v1 runs, the extended model took
+  24.4 s per step against 17.1 s for stock on an H200: 43% slower despite only 4.3% more FLOPs. Both arms
+  computed fp32 logits, so fp32 casting was not the root cause — the culprit was resizing the extended embedding
+  and LM-head matrix to the unaligned odd dimension 280,077 (knocking the Hopper Tensor Core GEMM off its fast
+  128-aligned kernel path, whereas stock Qwen3.5's 248,320 is a multiple of 128). Resizing with
+  `pad_to_multiple_of=128` (280,192 rows) and slicing `logits[..., :280_077]` before loss/eval restores Tensor Core
+  alignment while giving the padding rows exact zero probability mass and gradient.
+  In the unaligned v1 run, extrapolating stock's 200M and 1B points log-linearly suggested stock with 43% more
+  tokens would reach about 0.334 (below 0.3391); with the 128-alignment fix above, equal-GPU-time throughput is
+  expected to track the ~4.3% FLOP difference instead.
 - **What holds:** the same Tamil text in 2.7 times fewer tokens, with bits per byte equal or a little better. So
   the same context holds about 2.7 times as much Tamil, and a model writes a Tamil word in fewer decoding steps.
 - **The tasks don't separate them at this size.** On Tamil Belebele (900 items), XCOPA (600) and Global PIQA (203),

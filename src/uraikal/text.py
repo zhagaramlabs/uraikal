@@ -35,10 +35,11 @@ def clean(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    """The Uraikal v0.1 scoring normaliser, applied to references and hypotheses before WER and CER.
+    """The Uraikal v0.2 scoring normaliser, applied to references and hypotheses before WER and CER.
 
-    NFC, format characters dropped, Tamil digits to 0-9, lower-case, punctuation and symbols to spaces.
-    Frozen: changing it changes published scores, so improvements go in `clean` or a new Uraikal version.
+    NFC, format characters dropped, re-NFC (v0.2 fix so two-part vowel signs split by ZWJ/ZWNJ
+    compose), Tamil digits to 0-9, lower-case, punctuation and symbols to spaces.
+    Frozen per minor release: changing it changes published scores.
     """
     text = unicodedata.normalize("NFC", text).translate(TAMIL_DIGITS).lower()
     out = []
@@ -48,7 +49,7 @@ def normalize(text: str) -> str:
             continue
         # Letters, digits and combining marks (Tamil vowel signs, pulli) are kept.
         out.append(" " if cat[0] in "PSZC" else c)
-    return " ".join("".join(out).split())
+    return unicodedata.normalize("NFC", " ".join("".join(out).split()))
 
 
 def letters(text: str) -> list[str]:
