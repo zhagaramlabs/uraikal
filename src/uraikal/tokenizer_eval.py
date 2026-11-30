@@ -16,7 +16,7 @@ Needs the `tokenizers` extra: pip install "uraikal[tokenizers]".
 import re
 import sys
 
-from uraikal.text import MARKS, tamil_share
+from uraikal.text import CONSONANTS, MARKS, tamil_share
 
 # The v0 roster: widely used open tokenizers. Gated repos need HF_TOKEN and accepted licences.
 DEFAULT_TOKENIZERS = [
@@ -57,12 +57,12 @@ def measure(tok, texts) -> dict:
         pre_cuts = set()
         if pre_tokenizer:
             spans = [span for _, span in pre_tokenizer.pre_tokenize_str(text)]
-            pre_cuts = {s for s, _ in spans[1:] if s < len(text) and text[s] in MARKS}
+            pre_cuts = {s for s, _ in spans[1:] if 0 < s < len(text) and text[s] in MARKS and text[s - 1] in CONSONANTS}
         letter_cuts, byte_cuts = set(), set()
         for (s0, e0), (s1, e1) in zip(offsets, offsets[1:]):
             if s1 < e0:  # both tokens claim the same character: the boundary is inside it
                 byte_cuts.add(s1)
-            elif s1 < len(text) and text[s1] in MARKS:
+            elif 0 < s1 < len(text) and text[s1] in MARKS and text[s1 - 1] in CONSONANTS:
                 letter_cuts.add(s1)
         for m in WORD.finditer(text):
             words += 1
@@ -74,13 +74,13 @@ def measure(tok, texts) -> dict:
             pre_cut += any(s < p < e for p in pre_cuts)
             byte_cut += any(s <= p < e for p in byte_cuts)
     return {
-        "tokens_per_word": tokens / words,
-        "bytes_per_token": nbytes / tokens,
-        "letter_cut_words": letter_cut / tamil_words,
-        "pretokenizer_letter_cut_words": pre_cut / tamil_words if pre_tokenizer else None,
-        "byte_cut_words": byte_cut / tamil_words,
-        "unk_per_1k": 1000 * unk / tokens,
-        "round_trip": exact / len(texts),
+        "tokens_per_word": tokens / words if words else 0.0,
+        "bytes_per_token": nbytes / tokens if tokens else 0.0,
+        "letter_cut_words": letter_cut / tamil_words if tamil_words else 0.0,
+        "pretokenizer_letter_cut_words": (pre_cut / tamil_words if tamil_words else 0.0) if pre_tokenizer else None,
+        "byte_cut_words": byte_cut / tamil_words if tamil_words else 0.0,
+        "unk_per_1k": 1000 * unk / tokens if tokens else 0.0,
+        "round_trip": exact / len(texts) if texts else 0.0,
         "passages": len(texts),
         "words": words,
     }

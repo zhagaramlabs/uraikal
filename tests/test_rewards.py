@@ -22,9 +22,18 @@ assert score(say, "விலை ரெண்டாயிரத்தி மு�
 assert score(say, "விலை ரெண்டாயிரத்து முன்னூறு ரூபாய்.")[0] == 1.0  # a spoken variant
 assert score(say, "விலை இரண்டாயிரத்து முந்நூறு ரூபாய்.")[0] == 1.0  # formal Tamil is read too
 assert score(say, "விலை 2300 ரூபாய்.")[0] == 0.0 and score(say, "விலை ரெண்டாயிரம் ரூபாய்.")[0] == 0.0
+assert score({**say, "n": 200}, "விலை நூறு நூறு ரூபாய்.")[0] == 0.0  # repeated numbers must not sum
+say_item = next(x for x in generate("numbers", seed=1) if x["kind"] == "say")
+assert score(say_item, say_item["gold"])[0] == 1.0
+assert score(say_item, "பதில் " + say_item["gold"])[0] == 0.0  # extra words rejected
+assert score(say_item, "நூறு")[0] == 0.0  # bare number without template words rejected
 read = {"task": "numbers", "kind": "numerals", "n": 205}
 assert score(read, "205")[0] == 1.0 and score(read, "௨௦௫")[0] == 1.0 and score(read, "2005")[0] == 0.0
+assert score(read, "**205**.")[0] == 1.0
+assert score(read, "The answer is 205")[0] == 0.0 and score(read, "விடை: 205")[0] == 0.0
+assert score({**read, "kind": "read"}, "205 rupees")[0] == 0.0
 assert score({**read, "n": 150000}, "1,50,000")[0] == 1.0
+assert score({**read, "n": 123}, "1,2,3")[0] == 0.0
 
 quote = {"task": "refusal", "kind": "number"}
 assert score(quote, "NONE")[0] == 1.0 and score(quote, "**NONE**")[0] == 1.0

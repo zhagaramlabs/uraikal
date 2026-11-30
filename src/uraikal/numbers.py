@@ -6,6 +6,7 @@ from_numerals: "௨௱௫" -> 205                                           (old
 
 Started in oosai/agent/numbers_ta.py; this is now the maintained copy.
 """
+from decimal import Decimal
 import re
 
 UNITS = ["பூஜ்யம்", "ஒண்ணு", "ரெண்டு", "மூணு", "நாலு", "அஞ்சு", "ஆறு", "ஏழு", "எட்டு", "ஒம்பது"]
@@ -31,10 +32,20 @@ def below_1000(n):
 
 def to_words(x):
     """A number in spoken Tamil words: whole numbers below 100 crore, decimals digit by digit."""
-    if x < 0:
-        return "மைனஸ் " + to_words(-x)
-    whole, _, frac = f"{x:.2f}".rstrip("0").rstrip(".").partition(".")
+    d = Decimal(str(x))
+    if not d.is_finite():
+        raise ValueError(f"cannot convert {x!r} to Tamil words")
+    if d == 0:
+        return UNITS[0]
+    if d < 0:
+        return "மைனஸ் " + to_words(-d)
+    s = f"{d:f}"
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    whole, _, frac = s.partition(".")
     n, parts = int(whole), []
+    if n >= 10**9:
+        raise ValueError(f"number out of range (must be < 10**9): {x}")
     if n == 0:
         parts.append(UNITS[0])
     for size, word, joined in BIG:
@@ -50,7 +61,7 @@ def to_words(x):
     if n:
         parts.append(below_1000(n))
     words = " ".join(parts)
-    return words + (" புள்ளி " + " ".join(UNITS[int(d)] for d in frac) if frac else "")
+    return words + (" புள்ளி " + " ".join(UNITS[int(c)] for c in frac) if frac else "")
 
 
 # Reading: morphemes that can start at the front of a word, as (regex, value, multiplies?).
@@ -118,22 +129,83 @@ def _value(morphemes):
     return total + cur
 
 
+def _rank(v):
+    """(rank, max_next_rank) for a non-multiplier morpheme value."""
+    if v >= 100:
+        return 3, 2
+    if v >= 20:
+        return 2, 1
+    if v >= 10:
+        return 2, 0
+    return 1, 0
+
+
+def _valid_seq(morphemes):
+    """Whether a morpheme sequence forms one Tamil number (descending place values and multipliers)."""
+    if not morphemes:
+        return False
+    if any(v == 0 for v, _ in morphemes):
+        return len(morphemes) == 1
+    last_mult, max_next = None, 3
+    for v, mult in morphemes:
+        if mult:
+            if last_mult is not None and v >= last_mult:
+                return False
+            last_mult, max_next = v, 3
+        else:
+            rank, next_allowed = _rank(v)
+            if rank > max_next:
+                return False
+            max_next = next_allowed
+    return True
+
+
 def to_digits(text):
-    """Replace runs of Tamil number words with digits, keeping the last word's case ending."""
-    out, run = [], []
-    for word in text.split(" ") + [""]:
-        morphemes, rest = _read_word(word) if word else (None, "")
-        if morphemes:
-            run += morphemes
-            if rest:  # a case ending closes the number
-                out.append(f"{_value(run)}{rest}")
-                run = []
-            continue
+    """Replace runs of Tamil number words with digits, preserving whitespace and the last word's case ending."""
+    out, run, raw, pending_sep = [], [], [], ""
+
+    def flush(rest=""):
+        nonlocal run, raw, pending_sep
         if run:
-            out.append(str(_value(run)))
-            run = []
-        out.append(word)
-    return " ".join(out[:-1])
+            if len(raw) == 1 and raw[0] == "ஒரு" + rest:
+                out.append(raw[0])
+            else:
+                out.append(f"{_value(run)}{rest}")
+            run, raw = [], []
+        if pending_sep:
+            out.append(pending_sep)
+            pending_sep = ""
+
+    for idx, tok in enumerate(re.split(r"(\s+)", text)):
+        if idx % 2 == 1:  # whitespace separator
+            if run and not ("\n" in tok or "\r" in tok or "\t" in tok):
+                pending_sep = tok
+            else:
+                flush()
+                out.append(tok)
+            continue
+        if not tok:
+            continue
+        morphemes, rest = _read_word(tok)
+        if morphemes and _valid_seq(morphemes):
+            if run and _valid_seq(run + morphemes):
+                run += morphemes
+                raw.append(tok)
+                pending_sep = ""
+            else:
+                flush()
+                run, raw = list(morphemes), [tok]
+            if rest:  # a case ending or punctuation closes the number
+                flush(rest)
+            continue
+        flush()
+        out.append(tok)
+    flush()
+    return "".join(out)
+
+
+_NUM = r"\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?|\d+(?:\.\d+)?"
+_SPEAK_RE = re.compile(rf"(?:(?<=^)|(?<=\s))-(?:{_NUM})|(?:{_NUM})")
 
 
 def speak_digits(text):
@@ -141,9 +213,9 @@ def speak_digits(text):
     Grouping commas, Indian (1,50,000) or Western (150,000), belong to the number."""
     def words(m):
         s = m.group().replace(",", "")
-        x = float(s) if "." in s else int(s)
-        return to_words(x) if x < 10**9 else m.group()
-    return re.sub(r"\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?|\d+(?:\.\d+)?", words, text)
+        d = Decimal(s)
+        return to_words(d) if abs(d) < 10**9 else m.group()
+    return _SPEAK_RE.sub(words, text)
 
 
 _DIGIT = {c: i for i, c in enumerate("௦௧௨௩௪௫௬௭௮௯")}
@@ -158,15 +230,24 @@ def from_numerals(s: str) -> int:
     if not any(c in "௰௱௲" for c in s):
         return int("".join(str(_DIGIT[c]) for c in s))
     total = section = 0
-    digit = None
+    digit = last_unit = None
+    seen_thousand = False
     for c in s:
         if c in _DIGIT:
+            if c == "௦":
+                raise ValueError(f"zero digit in multiplicative Tamil numeral: {s!r}")
             if digit is not None:
                 raise ValueError(f"two digits in a row in {s!r}")
             digit = _DIGIT[c]
         elif c in _UNIT:
-            section, digit = section + (1 if digit is None else digit) * _UNIT[c], None
+            u = _UNIT[c]
+            if last_unit is not None and u >= last_unit:
+                raise ValueError(f"non-descending units in {s!r}")
+            section, digit, last_unit = section + (1 if digit is None else digit) * u, None, u
         else:  # ௲
-            total += (section + (digit or 0) or 1) * 1000
-            section, digit = 0, None
+            if seen_thousand:
+                raise ValueError(f"repeated ௲ in {s!r}")
+            mult = section + (digit if digit is not None else 0)
+            total += (1 if section == 0 and digit is None else mult) * 1000
+            section, digit, last_unit, seen_thousand = 0, None, None, True
     return total + section + (digit or 0)

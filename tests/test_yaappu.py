@@ -50,6 +50,17 @@ assert check_kural("அகர முதல எழுத்தெல்லாம�
 assert check_kural("உலகு அகர முதல எழுத்தெல்லாம் ஆதி\nபகவன் முதற்றே")
 assert check_kural("நான் நேற்று காலையில் சந்தைக்குப் போய் காய்கறி வாங்கினேன்")
 assert check_kural("அகர முதல எழுத்தெல்லாம்") == ["no division into 4 + 3 சீர் keeps the rules (3 words as printed)"]
+# Bare consonant seers (empty _asai) must not raise IndexError in check_kural.
+assert check_kural("க க க க க க க்")
+assert check_kural("க் க க க க க க")
+# Many ஃ characters must not trigger exponential 2**k blowup or StopIteration.
+import time
+t0 = time.perf_counter()
+assert asai("ஃ" * 30) == []
+assert alakidu("ஃ" * 30) is None
+assert check_kural("ஃ" * 30)
+assert check_kural(" ".join(["ஃ" * 5] * 7))
+assert time.perf_counter() - t0 < 0.2, "exponential blowup on ஃ"
 
 data = Path(__file__).resolve().parents[1] / "data"
 if (data / "kural.jsonl").exists():

@@ -32,7 +32,7 @@ import unicodedata
 
 from uraikal.classics import NONE, couplet, refusal as _refusal, yes_no
 from uraikal.numbers import speak_digits, to_digits, to_words
-from uraikal.text import MARKS, TAMIL_DIGITS, letters, tamil_share
+from uraikal.text import MARKS, TAMIL_DIGITS, letters, normalize, tamil_share
 from uraikal.yaappu import check_kural
 
 TOPICS = [("மழை", "rain"), ("நட்பு", "friendship"), ("கல்வி", "learning"), ("தாய்", "a mother"), ("உழவு", "farming"),
@@ -96,10 +96,21 @@ def numbers(item, reply):
     if item["kind"] == "say":
         if any(c.isdigit() for c in reply):
             return 0.0, "digits left in the reply"
-        got = re.findall(r"\d+", to_digits(" ".join(reply.split())))
-    else:
-        got = re.findall(r"\d+", reply.translate(TAMIL_DIGITS).replace(",", ""))
-    return (1.0, "right number") if got == [str(item["n"])] else (0.0, f"read {got}, want {item['n']}")
+        converted = to_digits(" ".join(reply.split()))
+        got = re.findall(r"\d+", converted)
+        if got != [str(item["n"])]:
+            return 0.0, f"read {got}, want {item['n']}"
+        if "\n\n" in item.get("prompt", ""):
+            src = item["prompt"].rsplit("\n\n", 1)[-1]
+            want = normalize(re.sub(r"\d[\d,]*", str(item["n"]), src))
+            if normalize(converted) != want:
+                return 0.0, "sentence words do not match prompt"
+        return 1.0, "right number"
+    cleaned = reply.strip().strip(" *`\"'().,:;!?").translate(TAMIL_DIGITS)
+    if not re.fullmatch(r"\d{1,3}(?:,\d{2,3})*,\d{3}|\d+", cleaned):
+        return 0.0, f"reply is not a bare number: {reply.strip()[:40]!r}"
+    got = cleaned.replace(",", "")
+    return (1.0, "right number") if got == str(item["n"]) else (0.0, f"read [{got!r}], want {item['n']}")
 
 
 def refusal(item, reply):

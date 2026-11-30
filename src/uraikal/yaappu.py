@@ -47,6 +47,7 @@ KURAL_ENDINGS = {"நாள்", "மலர்", "காசு", "பிறப�
 # At most one சீர் may begin inside a word. All 1,330 Kurals need 0 or 1; allowing 2 would let 2.4%
 # of random 7-word prose windows pass as a குறள், against 0.4% with 1 (tests/test_yaappu.py).
 MAX_SPLITS = 1
+MAX_OPTIONAL = 8  # bound 2**k branching on adversarial inputs (real Kurals have <= 3)
 OPTIONAL = "opt"  # a குற்றியலிகரம்: counted as குறில் or not at all
 
 
@@ -132,7 +133,8 @@ def _resolve(units: list[list]):
     """Every reading of the optional letters: a குற்றியலிகரம் or ஃ counted as குறில் or not at all."""
     spots = [i for i, u in enumerate(units) if u[1] in (OPTIONAL, "aytham")]
     options = [("kuril", "silent") if units[i][1] == OPTIONAL else ("aytham", "kuril") for i in spots]
-    for choice in product(*options):
+    choices = product(*options) if len(spots) <= MAX_OPTIONAL else [tuple(o[0] for o in options)]
+    for choice in choices:
         out = [list(u) for u in units]
         for i, L in zip(spots, choice):
             out[i][1] = L
@@ -223,5 +225,5 @@ def check_kural(text: str) -> list[str]:
     problems = [f"{w}: {seer_name(a, last=k == 6)} is not allowed {'at the end' if k == 6 else 'in a வெண்பா'}"
                 for k, (w, a) in enumerate(zip(words, scans)) if not _seer_ok(a, last=k == 6)]
     problems += [f"{w} → {v}: not வெண்டளை ({seer_name(a)} முன் {b[0][1]})"
-                 for w, v, a, b in zip(words, words[1:], scans, scans[1:]) if not _vendalai(tuple(x for _, x in a), b[0][1])]
+                 for w, v, a, b in zip(words, words[1:], scans, scans[1:]) if a and b and not _vendalai(tuple(x for _, x in a), b[0][1])]
     return problems or ["no division into 4 + 3 சீர் keeps the rules"]

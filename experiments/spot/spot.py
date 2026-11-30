@@ -30,8 +30,8 @@ HERE = Path(__file__).resolve().parent
 URAIKAL = HERE.parents[1]
 ENV = URAIKAL.parent / ".env"
 S3 = "s3://zhagaram-data/tokenizer"
-SSH = ["-i", str(Path.home() / ".ssh/zhagaram_nebius"), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new",
-       "-o", "ConnectTimeout=10"]
+SSH = ["-i", str(Path.home() / ".ssh/zhagaram_nebius"), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no",
+       "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10"]
 
 
 def env():  # also holds the Nebius project and subnet ids (NEBIUS_PROJECT, NEBIUS_SUBNET), kept out of this public repo
@@ -128,6 +128,8 @@ write_files:
       [Unit]
       Wants=network-online.target
       After=network-online.target
+      StartLimitIntervalSec=600
+      StartLimitBurst=3
       [Service]
       ExecStart=/bin/bash /root/worker.sh
       Restart=on-failure
@@ -158,16 +160,31 @@ runcmd:
         print("created", name, flush=True)
     spot_env = (f"R2_S3_ENDPOINT={e['R2_ZD_S3_ENDPOINT']}\nAWS_ACCESS_KEY_ID={e['R2_ZD_ACCESS_KEY']}\n"
                 f"AWS_SECRET_ACCESS_KEY={e['R2_ZD_SECRET_ACCESS_KEY']}\nPHASE={args.phase}\nWORKERS={args.n}\n")
+    failed_push = []
     for k, name in enumerate(names):
         for _ in range(60):  # up to 30 min for the machine and its ssh to come up
             m = next((m for m in machines(args.phase) if m["metadata"]["name"] == name), None)
-            if m and ip(m) and subprocess.run(["ssh", *SSH, f"zl@{ip(m)}", "umask 077 && cat > spot.env"],
-                                              input=spot_env + f"WORKER={k}\n", text=True, capture_output=True).returncode == 0:
+            if m and ip(m) and push_settings(ip(m), spot_env + f"WORKER={k}\n"):
                 print(name, "running at", ip(m), flush=True)
                 break
             time.sleep(30)
         else:
-            sys.exit(f"{name} never took its spot.env: check it with `watch {args.phase} --once`")
+            print(f"WARNING: {name} never took its spot.env: check it with `watch {args.phase} --once`",
+                  file=sys.stderr, flush=True)
+            failed_push.append(name)
+    if failed_push:
+        sys.exit(f"failed to push spot.env to: {', '.join(failed_push)} (check with `watch {args.phase} --once`)")
+
+
+def push_settings(addr, content):
+    """Atomically write spot.env so worker.sh never sources a half-written file."""
+    try:
+        return subprocess.run(
+            ["ssh", *SSH, f"zl@{addr}", "umask 077 && cat > spot.env.tmp && mv spot.env.tmp spot.env"],
+            input=content, text=True, capture_output=True, timeout=30,
+        ).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 def ls_names(listing):
@@ -180,8 +197,9 @@ def markers(kind, phase):
     """The phase's done/ or logs/ objects in R2. An R2 error raises: an empty answer would read as "nothing is
     done", and watch would start every finished machine again."""
     out = r2("ls", f"{S3}/{kind}/{phase}/", capture_output=True, text=True)
-    if out.returncode not in (0, 1):  # 1: nothing there yet
-        raise RuntimeError(f"R2 ls {kind}/{phase}/ failed: {out.stderr.strip()[:300]}")
+    err = (out.stderr or "").strip()
+    if out.returncode != 0 and not (out.returncode == 1 and not err):  # 1 with empty stderr: nothing there yet
+        raise RuntimeError(f"R2 ls {kind}/{phase}/ failed (rc={out.returncode}): {err[:300]}")
     return ls_names(out.stdout)
 
 
@@ -207,8 +225,11 @@ def action(state, finished, failed):
 
 def has_settings(m):
     """False only if ssh works and spot.env is missing: the worker then waits forever on a billing GPU."""
-    run = subprocess.run(["ssh", *SSH, f"zl@{ip(m)}", "test -f spot.env"], capture_output=True)
-    return run.returncode != 1
+    try:
+        run = subprocess.run(["ssh", *SSH, f"zl@{ip(m)}", "test -f spot.env"], capture_output=True, timeout=30)
+        return run.returncode != 1
+    except subprocess.TimeoutExpired:
+        return True
 
 
 def watch(args):

@@ -34,7 +34,7 @@ def error_rates(pairs) -> dict:
         word_n += len(ref.split())
         char_err += edit_distance(ref, hyp)
         char_n += len(ref)
-    return {"wer": word_err / word_n, "cer": char_err / char_n}
+    return {"wer": word_err / word_n if word_n else 0.0, "cer": char_err / char_n if char_n else 0.0}
 
 
 def read_jsonl(path):

@@ -38,12 +38,44 @@ assert from_numerals("௨௱௫") == 205
 assert from_numerals("௩௲௪௱௨௰௫") == 3425
 assert from_numerals("௲") == 1000 and from_numerals("௰௲") == 10_000 and from_numerals("௱௲") == 100_000
 assert from_numerals("௰௨") == 12 and from_numerals("௨௰") == 20
-for bad in ("௨௩௱", "௨x"):
+for bad in ("௨௩௱", "௨x", "௦௲", "௦௱", "௱௱", "௨௱௩௰௪௱", "௰௱", "௲௲"):
     try:
         from_numerals(bad)
     except ValueError:
         pass
     else:
         raise AssertionError(bad)
+
+# Whitespace preservation, non-descending independent numbers, and ambiguous "ஒரு".
+assert to_digits("முன்னூறு\nபதினஞ்சு\tரெண்டு  மூணு") == "300\n15\t2  3"
+assert to_digits("அது  நல்லா\nஇருக்கு") == "அது  நல்லா\nஇருக்கு"
+assert to_digits("ஒண்ணு ரெண்டு மூணு") == "1 2 3", to_digits("ஒண்ணு ரெண்டு மூணு")
+assert to_digits("நூறு நூறு") == "100 100", to_digits("நூறு நூறு")
+assert to_digits("பத்து இருபது முப்பது") == "10 20 30"
+assert to_digits("பத்து அஞ்சு") == "10 5"
+assert to_digits("ஆயிரம் ஆயிரம்") == "1000 1000"
+assert to_digits("பூஜ்யம் ஒண்ணு") == "0 1"
+assert to_digits("ஒரு வீடு") == "ஒரு வீடு"
+assert to_digits("ஒரு ஆறு") == "ஒரு 6", to_digits("ஒரு ஆறு")
+assert to_digits("ஒரு ஆயிரம்") == "1000" and to_digits("ஒரு லட்சம்") == "100000" and to_digits("ஒரு கோடி") == "10000000"
+
+# Exact decimals, signed zero, and integer bounds in to_words().
+assert to_words(3.14159) == "மூணு புள்ளி ஒண்ணு நாலு ஒண்ணு அஞ்சு ஒம்பது", to_words(3.14159)
+assert to_words(-0.0) == "பூஜ்யம்", to_words(-0.0)
+assert to_words(-0.001) == "மைனஸ் பூஜ்யம் புள்ளி பூஜ்யம் பூஜ்யம் ஒண்ணு", to_words(-0.001)
+for bad_num in (10**9, 10**10, -10**9, float("nan"), float("inf")):
+    try:
+        to_words(bad_num)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(bad_num)
+
+# Negative numbers in speak_digits() when preceded by start-of-string or whitespace.
+assert speak_digits("-5") == "மைனஸ் அஞ்சு", speak_digits("-5")
+assert speak_digits("வெப்பநிலை -5 டிகிரி") == "வெப்பநிலை மைனஸ் அஞ்சு டிகிரி"
+assert speak_digits("வெப்பநிலை -12.5 டிகிரி") == "வெப்பநிலை மைனஸ் பன்னெண்டு புள்ளி அஞ்சு டிகிரி"
+assert speak_digits("10-20") == "பத்து-இருபது", speak_digits("10-20")
+assert speak_digits("-1000000000") == "-1000000000"
 
 print("all checks passed")

@@ -32,4 +32,8 @@ rows = [
 res = score(rows, {"1": "மழை பெய்கிறது"})["A1.x"]
 assert res == {"wer": 0.5, "cer": 9 / 22, "n": 2, "missing": 1}, res  # 13 + 9 code points
 
+# Empty references / empty pairs must not raise ZeroDivisionError.
+assert error_rates([]) == {"wer": 0.0, "cer": 0.0}
+assert error_rates([("", "")]) == {"wer": 0.0, "cer": 0.0}
+
 print("all checks passed")

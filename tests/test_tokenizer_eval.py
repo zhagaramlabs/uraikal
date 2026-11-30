@@ -46,6 +46,22 @@ lossy = Fake([(0, 5), (6, 8)])
 lossy.text = "தமழ ok"
 assert measure(lossy, [TEXT])["round_trip"] == 0.0
 
+# A stray mark not preceded by a consonant is not a consonant-mark letter cut.
+stray_text = "தமிழ் அ்"  # அ (vowel) + ் (mark) at indices 6, 7
+stray_tok = Fake([(0, 5), (6, 7), (7, 8)])
+stray_tok.text = stray_text
+assert measure(stray_tok, [stray_text])["letter_cut_words"] == 0.0
+
+# Empty and zero-Tamil-word slices must not raise ZeroDivisionError.
+empty_tok = Fake([])
+empty_tok.text = ""
+r_empty = measure(empty_tok, [])
+assert r_empty["tokens_per_word"] == 0.0 and r_empty["bytes_per_token"] == 0.0 and r_empty["round_trip"] == 0.0
+en_tok = Fake([(0, 5), (6, 11)])
+en_tok.text = "hello world"
+r_en = measure(en_tok, ["hello world"])
+assert r_en["letter_cut_words"] == 0.0 and r_en["byte_cut_words"] == 0.0 and r_en["pretokenizer_letter_cut_words"] is None
+
 # Real pre-tokenizers, if the `tokenizers` extra is installed: GPT-2's regex cuts Tamil letters, whitespace splitting doesn't.
 try:
     from tokenizers import pre_tokenizers
