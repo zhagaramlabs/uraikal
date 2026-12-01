@@ -1,0 +1,170 @@
+{
+ "source": "data/tamil_tokenizer/qwen3.5+ta-32k.json",
+ "clean_v2": true,
+ "clean_stats": {
+  "dropped": 47,
+  "kept_new_tokens": 31953,
+  "reasons": {
+   "invalid_utf8": 2,
+   "junk_crawl": 41,
+   "no_tamil": 0,
+   "cascade": 4
+  }
+ },
+ "tokenizer_json_sha256": "86ceed5faf42630ad9c5fe908870dd8360555ab4707dc442c0831334ad2bd256",
+ "tokenizer_config_from": "Qwen/Qwen3.5-0.8B-Base@dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+ "base_tokens": 248077,
+ "vocab_size": 280030,
+ "new_tokens_without_tamil": [],
+ "token_issues": {
+  "invalid_utf8": 0,
+  "junk_crawl": 0,
+  "no_tamil": 0
+ },
+ "slices": {
+  "D4.web": {
+   "passages": 2000,
+   "same_ids": 2000,
+   "exact_round_trip": 2000,
+   "same_ids_as_stock": 0,
+   "tokens_per_byte": 0.0677,
+   "stock_tokens_per_byte": 0.173
+  },
+  "D4.literature": {
+   "passages": 1000,
+   "same_ids": 1000,
+   "exact_round_trip": 1000,
+   "same_ids_as_stock": 0,
+   "tokens_per_byte": 0.0782,
+   "stock_tokens_per_byte": 0.1757
+  },
+  "verse": {
+   "passages": 1330,
+   "same_ids": 1330,
+   "exact_round_trip": 1330,
+   "same_ids_as_stock": 0,
+   "tokens_per_byte": 0.1014,
+   "stock_tokens_per_byte": 0.1885
+  },
+  "romanized": {
+   "passages": 2000,
+   "same_ids": 2000,
+   "exact_round_trip": 2000,
+   "same_ids_as_stock": 2000,
+   "tokens_per_byte": 0.3745,
+   "stock_tokens_per_byte": 0.3745
+  },
+  "english": {
+   "passages": 2000,
+   "same_ids": 2000,
+   "exact_round_trip": 2000,
+   "same_ids_as_stock": 2000,
+   "tokens_per_byte": 0.2246,
+   "stock_tokens_per_byte": 0.2246
+  },
+  "code": {
+   "passages": 27,
+   "same_ids": 27,
+   "exact_round_trip": 27,
+   "same_ids_as_stock": 10,
+   "tokens_per_byte": 0.2722,
+   "stock_tokens_per_byte": 0.2901
+  },
+  "fresh.web": {
+   "passages": 2000,
+   "same_ids": 2000,
+   "exact_round_trip": 2000,
+   "same_ids_as_stock": 0,
+   "tokens_per_byte": 0.0627,
+   "stock_tokens_per_byte": 0.1687
+  }
+ },
+ "d4": {
+  "fresh.web": {
+   "extended": {
+    "tokens_per_word": 1.5346507716660072,
+    "bytes_per_token": 15.95980595980596,
+    "letter_cut_words": 0.07709401277745512,
+    "pretokenizer_letter_cut_words": 0.0,
+    "byte_cut_words": 1.262594378929825e-05,
+    "unk_per_1k": 0.0,
+    "round_trip": 1.0,
+    "passages": 2000,
+    "words": 80864
+   },
+   "stock": {
+    "tokens_per_word": 4.131690245350217,
+    "bytes_per_token": 5.9280166414749855,
+    "letter_cut_words": 0.6318906088230095,
+    "pretokenizer_letter_cut_words": 0.0,
+    "byte_cut_words": 0.02858513673897124,
+    "unk_per_1k": 0.0,
+    "round_trip": 1.0,
+    "passages": 2000,
+    "words": 80864
+   }
+  },
+  "D4.web": {
+   "extended": {
+    "tokens_per_word": 1.6722283205268935,
+    "bytes_per_token": 14.779645529736117,
+    "letter_cut_words": 0.09412233007952088,
+    "pretokenizer_letter_cut_words": 0.0,
+    "byte_cut_words": 1.8093489057962494e-05,
+    "unk_per_1k": 0.0,
+    "round_trip": 1.0,
+    "passages": 2000,
+    "words": 113875
+   },
+   "stock": {
+    "tokens_per_word": 4.27598682766191,
+    "bytes_per_token": 5.779938717839188,
+    "letter_cut_words": 0.6445262672227399,
+    "pretokenizer_letter_cut_words": 0.0,
+    "byte_cut_words": 0.032342111691107955,
+    "unk_per_1k": 0.0,
+    "round_trip": 1.0,
+    "passages": 2000,
+    "words": 113875
+   }
+  },
+  "D4.literature": {
+   "extended": {
+    "tokens_per_word": 1.9342685871284655,
+    "bytes_per_token": 12.781039492090821,
+    "letter_cut_words": 0.16588479746374482,
+    "pretokenizer_letter_cut_words": 0.0,
+    "byte_cut_words": 6.4263222157959e-05,
+    "unk_per_1k": 0.0,
+    "round_trip": 1.0,
+    "passages": 1000,
+    "words": 48044
+   },
+   "stock": {
+    "tokens_per_word": 4.343622512696695,
+    "bytes_per_token": 5.691554256415171,
+    "letter_cut_words": 0.6567272883062357,
+    "pretokenizer_letter_cut_words": 0.0,
+    "byte_cut_words": 0.02148533727481096,
+    "unk_per_1k": 0.0,
+    "round_trip": 1.0,
+    "passages": 1000,
+    "words": 48044
+   }
+  }
+ },
+ "sample_tokens": {
+  "extended": [
+   "à®¤à®®à®¿à®´à¯į",
+   "Ġà®İà®´à¯ģà®¤à¯įà®¤à¯ģ"
+  ],
+  "stock": [
+   "à®¤",
+   "à®®à®¿à®´",
+   "à¯į",
+   "Ġà®İ",
+   "à®´à¯ģ",
+   "à®¤à¯įà®¤à¯ģ"
+  ]
+ }
+}

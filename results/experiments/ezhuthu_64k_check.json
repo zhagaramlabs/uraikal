@@ -1,8 +1,11 @@
 {
  "source": "data/tamil_tokenizer/r4-morph-64k.json",
- "source_sha256": "8f54a579d6fee51d469e0869c09c59621328a55e11d34d296c31692f9d5afc35",
- "tokenizer_json_sha256": "ad7884f9ebd950cefd827cd3c2b0c29c719c134941a2fae79fe27bbc90f6bc7d",
+ "source_sha256": "b0075420f051f1c850f478eeed1c0c749650966011822029601f99cc1c8ee677",
+ "tokenizer_json_sha256": "ae1f3efeb2fff3ad5ddcd15b71029deb3e5c77202e4ab6250eb36a3a31502fd3",
  "vocab_size": 64001,
+ "pad_token": "<|endoftext|>",
+ "core_tamil_letters_present": 299,
+ "missing_core_letters": [],
  "slices": {
   "D4.web": {
    "passages": 2000,
